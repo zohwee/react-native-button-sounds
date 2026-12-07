@@ -46,6 +46,9 @@ assets/sounds/
 
 Upload the contents of `<directory>` to your CDN or static file host, preserving each `<name>/<sampleId>.m4a` subfolder.
 
+> [!NOTE]
+> `react-native-button-sounds copy` only copies regular `.m4a` files and exits with an error without overwriting if any destination clip file or colliding path already exists. To refresh copied clips, remove the existing files first or copy into a new directory.
+
 ## Pointing the library to your host (`setPath`)
 
 Call `setPath(baseUrl)` once early in your app startup, then pass built-in sound names as strings (for example `'uhk-soft'`) instead of importing modules from `react-native-button-sounds/sounds/*`:

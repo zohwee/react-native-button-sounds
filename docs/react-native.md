@@ -224,7 +224,7 @@ release(uhkSoft, { volume: 0.4 });
 
 - **`registerSound(pack: SoundPack): void`**: Registers `pack` under `pack.name` so you can pass `'uhk-soft'` (string) instead of the object reference.
 - **`registerSounds(packs: ReadonlyArray<SoundPack>): void`**: Registers multiple `SoundPack` objects at once.
-- **`unregisterSound(name: string): void`**: Removes `name` from the registry. Does not dispose already-loaded pools unless `unload(name)` is also called.
+- **`unregisterSound(name: string): void`**: Removes `name` from the registry and disposes its loaded pool if no other registered name references the same pack.
 
 ### Global Mute (`setEnabled`, `isEnabled`)
 
@@ -251,7 +251,7 @@ await configureAudioMode({
 
 ### Remote Base Path (`setPath`, `getPath`)
 
-- **`setPath(path: string): void`**: Configures a base URL for self-hosted `.m4a` clips when referencing unregistered built-in `SoundName` strings. See [Self-Hosting the Audio Files](./self-hosting-audio-files.md).
+- **`setPath(path: string | undefined): void`**: Configures a base URL for self-hosted `.m4a` clips when referencing unregistered built-in `SoundName` strings. Passing `undefined` or `''` clears the configured base URL. See [Self-Hosting the Audio Files](./self-hosting-audio-files.md).
 - **`getPath(): string | undefined`**: Returns the configured base URL, or `undefined` if unset.
 
 ### Catalog Metadata & Namespace Export

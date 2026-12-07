@@ -44,33 +44,52 @@ interface SoundPool {
   release: VariantPool;
 }
 
-let currentPath: string | undefined;
-let globalEnabled = true;
-let maxLoadedSounds = DEFAULT_MAX_LOADED_SOUNDS;
-let nextPackId = 1;
+interface PlayerState {
+  currentPath: string | undefined;
+  globalEnabled: boolean;
+  muteGeneration: number;
+  maxLoadedSounds: number;
+  nextPackId: number;
+  packIds: WeakMap<SoundPack, number>;
+  registeredSounds: Map<string, SoundPack>;
+  pools: Map<string, SoundPool>;
+  retainers: Map<string, number>;
+  warnedKeys: Set<string>;
+}
 
-const packIds = new WeakMap<SoundPack, number>();
-const registeredSounds = new Map<string, SoundPack>();
-const pools = new Map<string, SoundPool>();
-const retainers = new Map<string, number>();
-const warnedKeys = new Set<string>();
+// The ESM and CJS entry points are separate bundles but share registered packs,
+// configuration, and active pools when both are loaded in the same runtime.
+const stateKey = Symbol.for('react-native-button-sounds:player');
+const shared = globalThis as typeof globalThis & { [stateKey]?: PlayerState };
+const state: PlayerState = (shared[stateKey] ??= {
+  currentPath: undefined,
+  globalEnabled: true,
+  muteGeneration: 0,
+  maxLoadedSounds: DEFAULT_MAX_LOADED_SOUNDS,
+  nextPackId: 1,
+  packIds: new WeakMap(),
+  registeredSounds: new Map(),
+  pools: new Map(),
+  retainers: new Map(),
+  warnedKeys: new Set(),
+});
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
 function warnOnce(key: string, message: string): void {
-  if (warnedKeys.has(key)) return;
-  warnedKeys.add(key);
+  if (state.warnedKeys.has(key)) return;
+  state.warnedKeys.add(key);
   console.warn(message);
 }
 
 function getPackId(pack: SoundPack): number {
-  let id = packIds.get(pack);
+  let id = state.packIds.get(pack);
   if (id === undefined) {
-    id = nextPackId;
-    nextPackId += 1;
-    packIds.set(pack, id);
+    id = state.nextPackId;
+    state.nextPackId += 1;
+    state.packIds.set(pack, id);
   }
   return id;
 }
@@ -107,7 +126,7 @@ function resolveSound(
     };
   }
 
-  const registered = registeredSounds.get(sound);
+  const registered = state.registeredSounds.get(sound);
   if (registered) {
     return {
       key: `pack:${getPackId(registered)}`,
@@ -124,10 +143,10 @@ function resolveSound(
     return null;
   }
 
-  if (typeof currentPath === 'string' && currentPath.length > 0) {
+  if (typeof state.currentPath === 'string' && state.currentPath.length > 0) {
     return {
-      key: `remote:${sound}::${currentPath}`,
-      pack: buildRemotePack(sound, currentPath),
+      key: `remote:${sound}::${state.currentPath}`,
+      pack: buildRemotePack(sound, state.currentPath),
     };
   }
 
@@ -254,18 +273,18 @@ function disposePool(pool: SoundPool): void {
 }
 
 function evictIfNeeded(protectedKey?: string): void {
-  while (pools.size > maxLoadedSounds) {
+  while (state.pools.size > state.maxLoadedSounds) {
     let victimKey: string | undefined;
-    for (const key of pools.keys()) {
-      if (key !== protectedKey && (retainers.get(key) ?? 0) === 0) {
+    for (const key of state.pools.keys()) {
+      if (key !== protectedKey && (state.retainers.get(key) ?? 0) === 0) {
         victimKey = key;
         break;
       }
     }
     if (!victimKey) break;
 
-    const victim = pools.get(victimKey);
-    pools.delete(victimKey);
+    const victim = state.pools.get(victimKey);
+    state.pools.delete(victimKey);
     if (victim) {
       disposePool(victim);
     }
@@ -273,11 +292,11 @@ function evictIfNeeded(protectedKey?: string): void {
 }
 
 function getOrCreatePool(key: string, pack: SoundPack): SoundPool {
-  const existing = pools.get(key);
+  const existing = state.pools.get(key);
   if (existing) {
     // Refresh LRU order.
-    pools.delete(key);
-    pools.set(key, existing);
+    state.pools.delete(key);
+    state.pools.set(key, existing);
     return existing;
   }
 
@@ -293,7 +312,7 @@ function getOrCreatePool(key: string, pack: SoundPack): SoundPool {
     },
   };
 
-  pools.set(key, pool);
+  state.pools.set(key, pool);
   evictIfNeeded(key);
   return pool;
 }
@@ -386,6 +405,7 @@ function playSlot(
 
   slot.playToken += 1;
   const myToken = slot.playToken;
+  const myMuteGeneration = state.muteGeneration;
 
   if (!slot.playing && !slot.needsRewind && !slot.rewindPromise) {
     applyParamsAndPlay(slot, volume, playbackRate);
@@ -400,6 +420,9 @@ function playSlot(
     .then(() => {
       if (slot.disposed || slot.playToken !== myToken) return;
       slot.needsRewind = false;
+      if (!state.globalEnabled || state.muteGeneration !== myMuteGeneration) {
+        return;
+      }
       applyParamsAndPlay(slot, volume, playbackRate);
     })
     .catch(() => {
@@ -420,7 +443,7 @@ export function pitchToRate(
 
 // Register a SoundPack so it can be referenced by its `name` string (e.g. `press('uhk-soft')`).
 export function registerSound(pack: SoundPack): void {
-  registeredSounds.set(pack.name, pack);
+  state.registeredSounds.set(pack.name, pack);
 }
 
 // Register multiple SoundPacks at once so their names can be used globally.
@@ -432,56 +455,59 @@ export function registerSounds(packs: ReadonlyArray<SoundPack>): void {
 
 // Remove a registered SoundPack by name and unload its pool if no other registered name references the same pack.
 export function unregisterSound(name: string): void {
-  const pack = registeredSounds.get(name);
+  const pack = state.registeredSounds.get(name);
   if (!pack) return;
-  registeredSounds.delete(name);
+  state.registeredSounds.delete(name);
 
-  for (const other of registeredSounds.values()) {
+  for (const other of state.registeredSounds.values()) {
     if (other === pack) return;
   }
 
   const key = `pack:${getPackId(pack)}`;
-  const pool = pools.get(key);
+  const pool = state.pools.get(key);
   if (!pool) return;
-  pools.delete(key);
-  retainers.delete(key);
+  state.pools.delete(key);
+  state.retainers.delete(key);
   disposePool(pool);
 }
 
 // Override the base URL used to resolve self-hosted `.m4a` clip files for unregistered string sound names.
 export function setPath(path: string | undefined): void {
-  currentPath = path && path.length > 0 ? path : undefined;
+  state.currentPath = path && path.length > 0 ? path : undefined;
 }
 
 // The current self-hosted base URL, or undefined when unset.
 export function getPath(): string | undefined {
-  return currentPath;
+  return state.currentPath;
 }
 
 // Enable or disable all button sounds globally (e.g. user Settings mute toggle or active mic recording).
 export function setEnabled(enabled: boolean): void {
-  globalEnabled = enabled;
+  state.globalEnabled = enabled;
+  if (!enabled) {
+    state.muteGeneration += 1;
+  }
 }
 
 // Whether button sounds are globally enabled.
 export function isEnabled(): boolean {
-  return globalEnabled;
+  return state.globalEnabled;
 }
 
 // Configure the maximum number of sound pools kept loaded simultaneously (LRU eviction).
 // Defaults to 4 to stay well within Android's native ExoPlayer / MediaSession limits.
 export function setMaxLoadedSounds(max: number): void {
   if (!Number.isFinite(max) || max < 1) {
-    maxLoadedSounds = 1;
+    state.maxLoadedSounds = 1;
   } else {
-    maxLoadedSounds = Math.floor(max);
+    state.maxLoadedSounds = Math.floor(max);
   }
   evictIfNeeded();
 }
 
 // The current maximum number of simultaneously loaded sound pools.
 export function getMaxLoadedSounds(): number {
-  return maxLoadedSounds;
+  return state.maxLoadedSounds;
 }
 
 // Opt-in helper to configure `expo-audio`'s audio session for UI sound effects.
@@ -512,43 +538,46 @@ export function load(sound: SoundInput): void {
 export function unload(sound: SoundInput): void {
   const resolved = resolveSound(sound);
   if (!resolved) return;
-  const pool = pools.get(resolved.key);
+  const pool = state.pools.get(resolved.key);
   if (!pool) return;
-  pools.delete(resolved.key);
-  retainers.delete(resolved.key);
+  state.pools.delete(resolved.key);
+  state.retainers.delete(resolved.key);
   disposePool(pool);
 }
 
 // Dispose and remove all loaded clip players across every sound.
 export function unloadAll(): void {
-  for (const pool of pools.values()) {
+  for (const pool of state.pools.values()) {
     disposePool(pool);
   }
-  pools.clear();
-  retainers.clear();
+  state.pools.clear();
+  state.retainers.clear();
 }
 
 // Internal helper for ref-counted hook unmount cleanup. Returns a retained pool key if resolved.
 export function retainSound(sound: SoundInput): string | null {
   const resolved = resolveSound(sound);
   if (!resolved) return null;
-  retainers.set(resolved.key, (retainers.get(resolved.key) ?? 0) + 1);
+  state.retainers.set(
+    resolved.key,
+    (state.retainers.get(resolved.key) ?? 0) + 1,
+  );
   return resolved.key;
 }
 
 // Release a previously retained pool key; unloads the pool once no mounted hook retains it.
 export function releaseSoundRetainer(key: string | null): void {
   if (!key) return;
-  const current = retainers.get(key) ?? 0;
+  const current = state.retainers.get(key) ?? 0;
   if (current <= 1) {
-    retainers.delete(key);
-    const pool = pools.get(key);
+    state.retainers.delete(key);
+    const pool = state.pools.get(key);
     if (pool) {
-      pools.delete(key);
+      state.pools.delete(key);
       disposePool(pool);
     }
   } else {
-    retainers.set(key, current - 1);
+    state.retainers.set(key, current - 1);
   }
 }
 
@@ -558,7 +587,7 @@ export function trigger(
   sound: SoundInput,
   options: TriggerOptions = {},
 ): void {
-  if (!globalEnabled || options.enabled === false) return;
+  if (!state.globalEnabled || options.enabled === false) return;
 
   const resolved = resolveSound(sound);
   if (!resolved) return;
@@ -591,9 +620,10 @@ export function trigger(
 // Test-only helper to reset all module-level state cleanly between test cases.
 export function __resetForTests(): void {
   unloadAll();
-  registeredSounds.clear();
-  warnedKeys.clear();
-  currentPath = undefined;
-  globalEnabled = true;
-  maxLoadedSounds = DEFAULT_MAX_LOADED_SOUNDS;
+  state.registeredSounds.clear();
+  state.warnedKeys.clear();
+  state.currentPath = undefined;
+  state.globalEnabled = true;
+  state.muteGeneration = 0;
+  state.maxLoadedSounds = DEFAULT_MAX_LOADED_SOUNDS;
 }

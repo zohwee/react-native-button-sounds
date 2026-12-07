@@ -1,0 +1,35 @@
+name: Release checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify release candidate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3
+        with:
+          runtime: node@26.14.0
+          install: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm audit --audit-level moderate
+      - run: pnpm run format:check
+      - run: pnpm build
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm lint:pkg
+      - name: Smoke-test npm tarball
+        run: |
+          mkdir "$RUNNER_TEMP/react-native-button-sounds-artifact"
+          pnpm --filter react-native-button-sounds pack --pack-destination "$RUNNER_TEMP/react-native-button-sounds-artifact"
+          node package/test/packed-smoke.mjs "$RUNNER_TEMP/react-native-button-sounds-artifact"/react-native-button-sounds-*.tgz

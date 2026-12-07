@@ -2,9 +2,9 @@
   "name": "react-native-button-sounds-monorepo",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@9.1.4",
+  "packageManager": "pnpm@12.26.0",
   "engines": {
-    "node": ">=18"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "scripts": {
     "build": "pnpm --filter react-native-button-sounds build",

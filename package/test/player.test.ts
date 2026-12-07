@@ -496,6 +496,48 @@ describe('button-sounds expo-audio engine', () => {
     expect(mocks.players[0]?.playCalls).toBe(1);
   });
 
+  it('cancels deferred playback when globally muted while seekTo(0) is pending', async () => {
+    const pack = makePack('deferred-mute', 1, 1);
+    load(pack);
+    const player = mocks.players[0];
+    if (!player) throw new Error('Expected player');
+
+    player.deferSeek = true;
+
+    // Initial tap plays synchronously.
+    press(pack, { sampleIndex: 0 });
+    expect(player.playCalls).toBe(1);
+
+    // Retrigger while playing -> deferred until seekTo(0) resolves.
+    press(pack, { sampleIndex: 0 });
+    expect(player.seekCalls).toEqual([0]);
+
+    setEnabled(false);
+    await player.flushNextSeek();
+    expect(player.playCalls).toBe(1);
+
+    // Also verify a mute-then-unmute toggle cancels the stale pre-mute request.
+    setEnabled(true);
+    press(pack, { sampleIndex: 0 });
+    expect(player.seekCalls).toEqual([0, 0]);
+    await player.flushNextSeek();
+    expect(player.playCalls).toBe(2);
+
+    press(pack, { sampleIndex: 0 });
+    expect(player.seekCalls).toEqual([0, 0, 0]);
+
+    setEnabled(false);
+    setEnabled(true);
+    await player.flushNextSeek();
+    expect(player.playCalls).toBe(2);
+
+    // Subsequent fresh presses still play normally once re-enabled.
+    press(pack, { sampleIndex: 0 });
+    expect(player.seekCalls).toEqual([0, 0, 0, 0]);
+    await player.flushNextSeek();
+    expect(player.playCalls).toBe(3);
+  });
+
   it('unloads single sound and all sounds cleanly', () => {
     const a = makePack('a', 1, 1);
     const b = makePack('b', 1, 1);

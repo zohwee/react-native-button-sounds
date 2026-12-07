@@ -2,13 +2,15 @@
 // `react-native-button-sounds copy <dir> [sound-names...]` — copies the
 // packaged `.m4a` sound clip directories out of node_modules into a directory
 // you choose (e.g. an app assets folder for custom hosting or inspection).
+// Existing destination `.m4a` files and colliding paths are not overwritten;
+// the command exits with a non-zero error on collision.
 //
 //   npx react-native-button-sounds copy ./assets/sounds
 //   npx react-native-button-sounds copy ./assets/sounds uhk-soft ps5-clicky
 
-import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { copySoundPacks } from './cli-copy';
 import { SPRITE_DATA } from './core/sprite-data';
 
 function fail(message: string): never {
@@ -44,29 +46,25 @@ const selectedNames: Array<string> =
 const assetsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets');
 const destDir = resolve(process.cwd(), target);
 
-let totalClips = 0;
-
-for (const name of selectedNames) {
-  const soundAssetsDir = join(assetsDir, name);
-  if (!existsSync(soundAssetsDir)) {
-    fail(`Missing packaged assets for "${name}" at ${soundAssetsDir}.`);
+try {
+  const { packCount, clipCount } = copySoundPacks(
+    assetsDir,
+    destDir,
+    selectedNames,
+  );
+  console.info(
+    `Copied ${packCount} sound pack(s) (${clipCount} clip(s)) → ${destDir}`,
+  );
+} catch (error: unknown) {
+  if (error instanceof Error) {
+    if ('code' in error && error.code === 'EEXIST') {
+      console.error(error.message);
+      console.error(
+        'Remove existing sound files or choose a different directory and try again.',
+      );
+      process.exit(1);
+    }
+    fail(error.message);
   }
-
-  const clips = readdirSync(soundAssetsDir)
-    .filter((file) => file.toLowerCase().endsWith('.m4a'))
-    .sort();
-  if (clips.length === 0) {
-    fail(`No .m4a clips found for "${name}" in ${soundAssetsDir}.`);
-  }
-
-  const soundDestDir = join(destDir, name);
-  mkdirSync(soundDestDir, { recursive: true });
-  for (const clip of clips) {
-    copyFileSync(join(soundAssetsDir, clip), join(soundDestDir, clip));
-  }
-  totalClips += clips.length;
+  throw error;
 }
-
-console.info(
-  `Copied ${selectedNames.length} sound pack(s) (${totalClips} clip(s)) → ${destDir}`,
-);
