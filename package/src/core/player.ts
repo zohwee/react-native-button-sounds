@@ -1,111 +1,599 @@
-import type { Howl } from 'howler';
-import { applyLofi, prepareLofi, resolveLofiOptions } from './lofi';
-import { resolveSoundUrl } from './resolve-url';
+import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import type { AudioPlayer, AudioSource, AudioStatus } from 'expo-audio';
+import { random } from '../utils';
+import { resolveClipUrl } from './resolve-url';
 import { SPRITE_DATA } from './sprite-data';
-import type { SoundName } from './sprite-data';
-import type { SoundVariant, TriggerOptions } from './types';
-import { pickSampleId } from './variants';
+import type {
+  AudioModeOptions,
+  PitchVariation,
+  SoundInput,
+  SoundPack,
+  SoundVariant,
+  TriggerOptions,
+} from './types';
+import { getVariantIds } from './variants';
 
-// Playback engine, built on howler (loaded lazily on first use — load(), wireUp(), or playback — so this module is safe to import during SSR). Shared by the vanilla API and the React hooks.
+// Playback engine built on expo-audio (`createAudioPlayer`).
+// Pre-sliced `.m4a` clips are pooled per sound so press/release sounds play with zero seek latency
+// on normal taps and support overlapping polyphony across rapid presses.
+
+const DEFAULT_VOLUME = 0.5;
+const DEFAULT_MAX_LOADED_SOUNDS = 4;
+const MIN_PLAYBACK_RATE = 0.1;
+const MAX_PLAYBACK_RATE = 2.0;
+
+interface ClipSlot {
+  source: AudioSource;
+  player: AudioPlayer | null;
+  subscription: { remove: () => void } | null;
+  playing: boolean;
+  needsRewind: boolean;
+  rewindPromise: Promise<void> | null;
+  playToken: number;
+  disposed: boolean;
+}
+
+interface VariantPool {
+  slots: Array<ClipSlot>;
+  lastIndex: number | undefined;
+}
+
+interface SoundPool {
+  key: string;
+  press: VariantPool;
+  release: VariantPool;
+}
 
 let currentPath: string | undefined;
+let globalEnabled = true;
+let maxLoadedSounds = DEFAULT_MAX_LOADED_SOUNDS;
+let nextPackId = 1;
 
-// `name` is typed, but plain-JS callers can pass anything.
-function isKnownSound(name: string): boolean {
+const packIds = new WeakMap<SoundPack, number>();
+const registeredSounds = new Map<string, SoundPack>();
+const pools = new Map<string, SoundPool>();
+const retainers = new Map<string, number>();
+const warnedKeys = new Set<string>();
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function warnOnce(key: string, message: string): void {
+  if (warnedKeys.has(key)) return;
+  warnedKeys.add(key);
+  console.warn(message);
+}
+
+function getPackId(pack: SoundPack): number {
+  let id = packIds.get(pack);
+  if (id === undefined) {
+    id = nextPackId;
+    nextPackId += 1;
+    packIds.set(pack, id);
+  }
+  return id;
+}
+
+function isKnownSound(name: string): name is keyof typeof SPRITE_DATA {
   return Object.hasOwn(SPRITE_DATA, name);
 }
 
-// Override where sound files load from (defaults to the jsDelivr CDN).
-export function setPath(path: string): void {
-  currentPath = path;
+function isSoundPack(sound: SoundInput): sound is SoundPack {
+  return typeof sound === 'object' && sound !== null;
 }
 
-// The current base path, or undefined when using the default CDN.
+function buildRemotePack(
+  name: keyof typeof SPRITE_DATA,
+  baseUrl: string,
+): SoundPack {
+  const spriteMap = SPRITE_DATA[name];
+  const press = getVariantIds(spriteMap, 'press').map((id) => ({
+    uri: resolveClipUrl(name, id, baseUrl),
+  }));
+  const release = getVariantIds(spriteMap, 'release').map((id) => ({
+    uri: resolveClipUrl(name, id, baseUrl),
+  }));
+  return { name, press, release };
+}
+
+function resolveSound(
+  sound: SoundInput,
+): { key: string; pack: SoundPack } | null {
+  if (isSoundPack(sound)) {
+    return {
+      key: `pack:${getPackId(sound)}`,
+      pack: sound,
+    };
+  }
+
+  const registered = registeredSounds.get(sound);
+  if (registered) {
+    return {
+      key: `pack:${getPackId(registered)}`,
+      pack: registered,
+    };
+  }
+
+  if (!isKnownSound(sound)) {
+    const unknownName: string = sound;
+    warnOnce(
+      `unknown:${unknownName}`,
+      `[react-native-button-sounds] Unknown sound name: "${unknownName}"`,
+    );
+    return null;
+  }
+
+  if (typeof currentPath === 'string' && currentPath.length > 0) {
+    return {
+      key: `remote:${sound}::${currentPath}`,
+      pack: buildRemotePack(sound, currentPath),
+    };
+  }
+
+  warnOnce(
+    `unregistered:${sound}`,
+    `[react-native-button-sounds] Sound "${sound}" is not registered. Import it from "react-native-button-sounds/sounds/${sound}" and pass it directly or call registerSounds([...]), or configure setPath(baseUrl) for self-hosted clips.`,
+  );
+  return null;
+}
+
+function startRewind(slot: ClipSlot): Promise<void> {
+  if (slot.disposed || !slot.player) return Promise.resolve();
+  if (slot.rewindPromise) return slot.rewindPromise;
+
+  const tokenAtStart = slot.playToken;
+  const promise = Promise.resolve(slot.player.seekTo(0)).then(
+    () => {
+      if (slot.rewindPromise === promise) {
+        slot.rewindPromise = null;
+      }
+      if (!slot.disposed && slot.playToken === tokenAtStart) {
+        slot.needsRewind = false;
+      }
+    },
+    () => {
+      // Progressive enhancement: ignore rewind failures.
+      if (slot.rewindPromise === promise) {
+        slot.rewindPromise = null;
+      }
+    },
+  );
+
+  slot.rewindPromise = promise;
+  return promise;
+}
+
+function createSlot(source: AudioSource): ClipSlot {
+  const slot: ClipSlot = {
+    source,
+    player: null,
+    subscription: null,
+    playing: false,
+    needsRewind: false,
+    rewindPromise: null,
+    playToken: 0,
+    disposed: false,
+  };
+
+  try {
+    const player = createAudioPlayer(source, {
+      updateInterval: 500,
+      keepAudioSessionActive: false,
+      allowsExternalPlayback: false,
+    });
+    player.shouldCorrectPitch = false;
+    slot.player = player;
+
+    if (typeof player.addListener === 'function') {
+      slot.subscription = player.addListener(
+        'playbackStatusUpdate',
+        (status: AudioStatus) => {
+          if (slot.disposed) return;
+          if (status.didJustFinish) {
+            slot.playing = false;
+            void startRewind(slot);
+          } else if (
+            status.error != null ||
+            (!status.playing && !status.isBuffering && status.currentTime > 0)
+          ) {
+            slot.playing = false;
+          }
+        },
+      );
+    }
+  } catch {
+    // Progressive enhancement: ignore native audio creation failures.
+  }
+
+  return slot;
+}
+
+function disposeSlot(slot: ClipSlot): void {
+  if (slot.disposed) return;
+  slot.disposed = true;
+  slot.playing = false;
+  slot.rewindPromise = null;
+
+  try {
+    slot.subscription?.remove();
+  } catch {
+    // Ignore listener cleanup errors.
+  }
+  slot.subscription = null;
+
+  const player = slot.player;
+  slot.player = null;
+  if (!player) return;
+
+  try {
+    player.pause();
+  } catch {
+    // Ignore pause errors during disposal.
+  }
+  try {
+    player.remove();
+  } catch {
+    // Ignore remove errors during disposal.
+  }
+  try {
+    const releasable = player as AudioPlayer & { release?: () => void };
+    releasable.release?.();
+  } catch {
+    // Ignore release errors during disposal.
+  }
+}
+
+function disposePool(pool: SoundPool): void {
+  for (const slot of pool.press.slots) {
+    disposeSlot(slot);
+  }
+  for (const slot of pool.release.slots) {
+    disposeSlot(slot);
+  }
+}
+
+function evictIfNeeded(protectedKey?: string): void {
+  while (pools.size > maxLoadedSounds) {
+    let victimKey: string | undefined;
+    for (const key of pools.keys()) {
+      if (key !== protectedKey && (retainers.get(key) ?? 0) === 0) {
+        victimKey = key;
+        break;
+      }
+    }
+    if (!victimKey) break;
+
+    const victim = pools.get(victimKey);
+    pools.delete(victimKey);
+    if (victim) {
+      disposePool(victim);
+    }
+  }
+}
+
+function getOrCreatePool(key: string, pack: SoundPack): SoundPool {
+  const existing = pools.get(key);
+  if (existing) {
+    // Refresh LRU order.
+    pools.delete(key);
+    pools.set(key, existing);
+    return existing;
+  }
+
+  const pool: SoundPool = {
+    key,
+    press: {
+      slots: pack.press.map(createSlot),
+      lastIndex: undefined,
+    },
+    release: {
+      slots: pack.release.map(createSlot),
+      lastIndex: undefined,
+    },
+  };
+
+  pools.set(key, pool);
+  evictIfNeeded(key);
+  return pool;
+}
+
+function selectSlotIndex(
+  variantPool: VariantPool,
+  sampleIndex?: number,
+): number {
+  const { slots, lastIndex } = variantPool;
+  if (slots.length === 0) return -1;
+
+  if (typeof sampleIndex === 'number' && Number.isFinite(sampleIndex)) {
+    const intIndex = Math.trunc(sampleIndex);
+    return ((intIndex % slots.length) + slots.length) % slots.length;
+  }
+
+  // Prefer completely idle, already-rewound slots for zero-latency synchronous playback.
+  const readyIdle: Array<number> = [];
+  const idle: Array<number> = [];
+
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i];
+    if (!slot || slot.disposed || !slot.player) continue;
+    if (!slot.playing) {
+      idle.push(i);
+      if (!slot.needsRewind && !slot.rewindPromise) {
+        readyIdle.push(i);
+      }
+    }
+  }
+
+  const tier =
+    readyIdle.length > 0
+      ? readyIdle
+      : idle.length > 0
+        ? idle
+        : slots.map((_, index) => index);
+
+  const candidates =
+    tier.length > 1 && lastIndex !== undefined
+      ? tier.filter((index) => index !== lastIndex)
+      : tier;
+
+  const chosenPool = candidates.length > 0 ? candidates : tier;
+  const picked = chosenPool[Math.floor(Math.random() * chosenPool.length)];
+  return picked ?? 0;
+}
+
+function applyParamsAndPlay(
+  slot: ClipSlot,
+  volume: number,
+  playbackRate: number | undefined,
+): void {
+  const player = slot.player;
+  if (!player || slot.disposed) return;
+
+  try {
+    player.volume = Number.isFinite(volume)
+      ? clamp(volume, 0, 1)
+      : DEFAULT_VOLUME;
+
+    if (typeof playbackRate === 'number' && Number.isFinite(playbackRate)) {
+      const clampedRate = clamp(
+        playbackRate,
+        MIN_PLAYBACK_RATE,
+        MAX_PLAYBACK_RATE,
+      );
+      player.shouldCorrectPitch = false;
+      player.setPlaybackRate(clampedRate);
+    } else if (player.playbackRate !== 1) {
+      player.shouldCorrectPitch = false;
+      player.setPlaybackRate(1);
+    }
+
+    slot.playing = true;
+    slot.needsRewind = true;
+    player.play();
+  } catch {
+    slot.playing = false;
+  }
+}
+
+function playSlot(
+  slot: ClipSlot,
+  volume: number,
+  playbackRate: number | undefined,
+): void {
+  const player = slot.player;
+  if (!player || slot.disposed) return;
+
+  slot.playToken += 1;
+  const myToken = slot.playToken;
+
+  if (!slot.playing && !slot.needsRewind && !slot.rewindPromise) {
+    applyParamsAndPlay(slot, volume, playbackRate);
+    return;
+  }
+
+  const seekPromise = slot.playing
+    ? Promise.resolve(player.seekTo(0))
+    : (slot.rewindPromise ?? Promise.resolve(player.seekTo(0)));
+
+  void seekPromise
+    .then(() => {
+      if (slot.disposed || slot.playToken !== myToken) return;
+      slot.needsRewind = false;
+      applyParamsAndPlay(slot, volume, playbackRate);
+    })
+    .catch(() => {
+      // Progressive enhancement: ignore seek/playback errors.
+    });
+}
+
+// Resolve a pitchVariation setting into a concrete playbackRate.
+export function pitchToRate(
+  pitchVariation: PitchVariation | undefined,
+): number | undefined {
+  if (pitchVariation == null) return undefined;
+  const [min, max] = Array.isArray(pitchVariation)
+    ? pitchVariation
+    : [1 - pitchVariation, 1 + pitchVariation];
+  return random(min, max, { rounded: false });
+}
+
+// Register a SoundPack so it can be referenced by its `name` string (e.g. `press('uhk-soft')`).
+export function registerSound(pack: SoundPack): void {
+  registeredSounds.set(pack.name, pack);
+}
+
+// Register multiple SoundPacks at once so their names can be used globally.
+export function registerSounds(packs: ReadonlyArray<SoundPack>): void {
+  for (const pack of packs) {
+    registerSound(pack);
+  }
+}
+
+// Remove a registered SoundPack by name and unload its pool if no other registered name references the same pack.
+export function unregisterSound(name: string): void {
+  const pack = registeredSounds.get(name);
+  if (!pack) return;
+  registeredSounds.delete(name);
+
+  for (const other of registeredSounds.values()) {
+    if (other === pack) return;
+  }
+
+  const key = `pack:${getPackId(pack)}`;
+  const pool = pools.get(key);
+  if (!pool) return;
+  pools.delete(key);
+  retainers.delete(key);
+  disposePool(pool);
+}
+
+// Override the base URL used to resolve self-hosted `.m4a` clip files for unregistered string sound names.
+export function setPath(path: string | undefined): void {
+  currentPath = path && path.length > 0 ? path : undefined;
+}
+
+// The current self-hosted base URL, or undefined when unset.
 export function getPath(): string | undefined {
   return currentPath;
 }
 
-// Start downloading a sound’s audio file so the first press or release isn’t waiting on the network. Safe to call more than once; each name is only fetched once for the current setPath.
-// Example: load('uhk-soft');
-export function load(name: SoundName): void {
-  if (!isKnownSound(name)) {
-    console.warn(`[button-sounds] Unknown sound name: "${name}"`);
-    return;
-  }
-
-  void loadHowl(name).catch(() => {
-    // Sound is progressive enhancement — a failed fetch (offline, CDN hiccup) should not surface as an unhandled rejection.
-  });
+// Enable or disable all button sounds globally (e.g. user Settings mute toggle or active mic recording).
+export function setEnabled(enabled: boolean): void {
+  globalEnabled = enabled;
 }
 
-const howlCache = new Map<string, Promise<Howl>>();
-
-function loadHowl(name: SoundName): Promise<Howl> {
-  const key = `${name}::${currentPath ?? ''}`;
-  let howl = howlCache.get(key);
-
-  if (!howl) {
-    howl = import('howler').then(
-      ({ Howl }) =>
-        new Howl({
-          src: [resolveSoundUrl(name, currentPath)],
-          sprite: SPRITE_DATA[name],
-          format: ['mp3'],
-          html5: false,
-        }),
-    );
-    howlCache.set(key, howl);
-  }
-  return howl;
+// Whether button sounds are globally enabled.
+export function isEnabled(): boolean {
+  return globalEnabled;
 }
 
-// Play a sample of the given variant from a named sound.
+// Configure the maximum number of sound pools kept loaded simultaneously (LRU eviction).
+// Defaults to 4 to stay well within Android's native ExoPlayer / MediaSession limits.
+export function setMaxLoadedSounds(max: number): void {
+  if (!Number.isFinite(max) || max < 1) {
+    maxLoadedSounds = 1;
+  } else {
+    maxLoadedSounds = Math.floor(max);
+  }
+  evictIfNeeded();
+}
+
+// The current maximum number of simultaneously loaded sound pools.
+export function getMaxLoadedSounds(): number {
+  return maxLoadedSounds;
+}
+
+// Opt-in helper to configure `expo-audio`'s audio session for UI sound effects.
+// Defaults to respecting the hardware silent switch (`playsInSilentMode: false`) and mixing cleanly (`interruptionMode: 'mixWithOthers'`).
+// Call explicitly at app startup if desired; never invoked automatically so existing recording/playback sessions aren't disturbed.
+export async function configureAudioMode(
+  options: AudioModeOptions = {},
+): Promise<void> {
+  try {
+    await setAudioModeAsync({
+      playsInSilentMode: false,
+      interruptionMode: 'mixWithOthers',
+      ...options,
+    });
+  } catch {
+    // Progressive enhancement: ignore audio session configuration failures.
+  }
+}
+
+// Preload a sound's clip players so the first press/release plays immediately.
+export function load(sound: SoundInput): void {
+  const resolved = resolveSound(sound);
+  if (!resolved) return;
+  getOrCreatePool(resolved.key, resolved.pack);
+}
+
+// Dispose and remove a single sound's loaded clip players.
+export function unload(sound: SoundInput): void {
+  const resolved = resolveSound(sound);
+  if (!resolved) return;
+  const pool = pools.get(resolved.key);
+  if (!pool) return;
+  pools.delete(resolved.key);
+  retainers.delete(resolved.key);
+  disposePool(pool);
+}
+
+// Dispose and remove all loaded clip players across every sound.
+export function unloadAll(): void {
+  for (const pool of pools.values()) {
+    disposePool(pool);
+  }
+  pools.clear();
+  retainers.clear();
+}
+
+// Internal helper for ref-counted hook unmount cleanup. Returns a retained pool key if resolved.
+export function retainSound(sound: SoundInput): string | null {
+  const resolved = resolveSound(sound);
+  if (!resolved) return null;
+  retainers.set(resolved.key, (retainers.get(resolved.key) ?? 0) + 1);
+  return resolved.key;
+}
+
+// Release a previously retained pool key; unloads the pool once no mounted hook retains it.
+export function releaseSoundRetainer(key: string | null): void {
+  if (!key) return;
+  const current = retainers.get(key) ?? 0;
+  if (current <= 1) {
+    retainers.delete(key);
+    const pool = pools.get(key);
+    if (pool) {
+      pools.delete(key);
+      disposePool(pool);
+    }
+  } else {
+    retainers.set(key, current - 1);
+  }
+}
+
+// Play a sample of the given variant (`'press'` or `'release'`) for a sound.
 export function trigger(
   variant: SoundVariant,
-  name: SoundName,
+  sound: SoundInput,
   options: TriggerOptions = {},
 ): void {
-  if (!isKnownSound(name)) {
-    console.warn(`[button-sounds] Unknown sound name: "${name}"`);
-    return;
-  }
+  if (!globalEnabled || options.enabled === false) return;
 
-  const spriteMap = SPRITE_DATA[name];
+  const resolved = resolveSound(sound);
+  if (!resolved) return;
 
   const {
     sampleIndex,
-    volume = 0.5,
+    volume = DEFAULT_VOLUME,
     playbackRate,
-    lofi,
-    lofiOptions,
+    pitchVariation,
   } = options;
-  const id = pickSampleId(spriteMap, variant, sampleIndex);
-  if (!id) return;
 
-  const resolvedLofi = lofi ? resolveLofiOptions(lofiOptions) : null;
+  const pool = getOrCreatePool(resolved.key, resolved.pack);
+  const variantPool = variant === 'press' ? pool.press : pool.release;
+  const index = selectSlotIndex(variantPool, sampleIndex);
+  if (index < 0) return;
 
-  void loadHowl(name)
-    .then(async (howl) => {
-      // The bitcrusher is an AudioWorklet, so it has to be registered on Howler.ctx before we start playback — otherwise the first few milliseconds of a click would play clean.
-      let ctx: AudioContext | undefined;
-      if (resolvedLofi) {
-        const { Howler } = await import('howler');
-        ctx = Howler.ctx;
-        await prepareLofi(ctx);
-      }
+  const slot = variantPool.slots[index];
+  if (!slot || slot.disposed) return;
 
-      const soundId = howl.play(id);
-      if (typeof volume === 'number') {
-        howl.volume(volume, soundId);
-      }
-      if (typeof playbackRate === 'number') {
-        howl.rate(playbackRate, soundId);
-      }
-      if (resolvedLofi && ctx) {
-        applyLofi(ctx, howl, soundId, resolvedLofi);
-      }
-    })
-    .catch(() => {
-      // Sound is progressive enhancement — never let a load/playback failure (offline, CDN hiccup, autoplay policy) surface as an unhandled rejection.
-    });
+  variantPool.lastIndex = index;
+
+  const effectiveRate =
+    typeof playbackRate === 'number'
+      ? playbackRate
+      : pitchToRate(pitchVariation);
+
+  playSlot(slot, volume, effectiveRate);
+}
+
+// Test-only helper to reset all module-level state cleanly between test cases.
+export function __resetForTests(): void {
+  unloadAll();
+  registeredSounds.clear();
+  warnedKeys.clear();
+  currentPath = undefined;
+  globalEnabled = true;
+  maxLoadedSounds = DEFAULT_MAX_LOADED_SOUNDS;
 }

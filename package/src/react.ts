@@ -1,96 +1,191 @@
 import * as React from 'react';
-import type { RefObject } from 'react';
-import { load, press, release, wireUp } from './index';
-import type { SoundName, TriggerOptions, WireUpOptions } from './index';
-
-export type {
+import type { GestureResponderEvent } from 'react-native';
+import { load, releaseSoundRetainer, retainSound, trigger } from './core';
+import type {
+  ButtonSoundsOptions,
+  PitchVariation,
+  SoundInput,
   SoundName,
+  SoundPack,
   SoundVariant,
   TriggerOptions,
-  WireUpOptions,
-} from './index';
+} from './core';
 
-// Callable as `press({ volume: 0.5 })`, or passed straight to a React pointer handler (`onPointerDown={press}`).
-export type ButtonSoundTrigger = ((options?: TriggerOptions) => void) &
-  React.PointerEventHandler;
+export type {
+  ButtonSoundsOptions,
+  PitchVariation,
+  SoundInput,
+  SoundName,
+  SoundPack,
+  SoundVariant,
+  TriggerOptions,
+};
+
+export interface UseButtonSoundsOptions<
+  TEvent = GestureResponderEvent,
+> extends ButtonSoundsOptions {
+  // Optional consumer handler called alongside the press sound.
+  onPressIn?: (event: TEvent) => void;
+  // Optional consumer handler called alongside the release sound.
+  onPressOut?: (event: TEvent) => void;
+}
+
+export interface ButtonSoundPressableProps<TEvent = GestureResponderEvent> {
+  onPressIn: (event: TEvent) => void;
+  onPressOut: (event: TEvent) => void;
+}
+
+// Callable as `press({ volume: 0.5 })`, or passed directly to `<Pressable onPressIn={press} />`.
+export type ButtonSoundTrigger = (
+  override?: TriggerOptions | GestureResponderEvent,
+) => void;
+
+export interface ImperativeButtonSoundsOptions extends TriggerOptions {
+  // Whether to preload the sound's clip players on mount. Defaults to true.
+  preload?: boolean;
+  // Whether to release the loaded clip players when no mounted hooks retain the sound. Defaults to false.
+  unloadOnUnmount?: boolean;
+}
 
 export interface UseImperativeButtonSoundsResult {
   press: ButtonSoundTrigger;
   release: ButtonSoundTrigger;
 }
 
-// This is the main high-level API; it accepts a ref node for a button (or, I guess, any other DOM node) and automatically wires it up for presses and releases. Delegates to the `wireUp` method from the library, which preloads the sound immediately. If `name` changes, the new file is loaded and the element is rewired.
-export function useButtonSounds<T extends HTMLElement>(
-  ref: RefObject<T | null>,
-  name: SoundName,
-  options: WireUpOptions = {},
-): void {
-  const { volume, pitchVariation, lofi, lofiOptions } = options;
-  const pitchKey = Array.isArray(pitchVariation)
-    ? pitchVariation.join(',')
-    : pitchVariation;
-  const lofiBits = lofiOptions?.bits;
-  const lofiDownsample = lofiOptions?.downsample;
-
-  React.useEffect(() => {
-    // Preload even when the ref isn’t attached yet. wireUp loads again once the element is available; a given name is only fetched once.
-    load(name);
-
-    const element = ref.current;
-    if (!element) {
-      return;
-    }
-
-    return wireUp(element, name, {
-      volume,
-      pitchVariation,
-      lofi,
-      lofiOptions,
-    });
-  }, [ref, name, volume, pitchKey, lofi, lofiBits, lofiDownsample]);
+function isEventLike(value: unknown): boolean {
+  if (value == null || typeof value !== 'object') return false;
+  if ('nativeEvent' in value) return true;
+  return typeof Event !== 'undefined' && value instanceof Event;
 }
 
-// Pointer handlers pass an event as the first argument. Ignore that so `onPointerDown={press}` still works, while `press({ volume: 0.5 })` overrides the hook defaults.
+// Event handlers pass a GestureResponderEvent (or DOM Event on RN Web) as the first argument.
+// Ignore event objects so `onPressIn={press}` works while `press({ volume: 0.3 })` overrides defaults.
 function resolveTriggerOptions(
   defaults: TriggerOptions,
-  override?: TriggerOptions | React.SyntheticEvent | Event,
+  override?: TriggerOptions | GestureResponderEvent,
 ): TriggerOptions {
   if (
     override == null ||
     typeof override !== 'object' ||
-    override instanceof Event ||
-    'nativeEvent' in override
+    isEventLike(override)
   ) {
     return defaults;
   }
   return { ...defaults, ...override };
 }
 
-// Alternatively, if the consumer wants more control, there’s also this lower-level API which provides press/release functions. Hook-level TriggerOptions are the defaults; each press/release call can override them.
-// The named sound is preloaded when the component mounts, and a different file is loaded whenever `name` changes.
+// Declarative React Native hook returning `{ onPressIn, onPressOut }` ready to spread onto `<Pressable>` or `<TouchableOpacity>`.
+// Preloads the sound immediately (unless `enabled: false` or `preload: false`), composes optional user `onPressIn` / `onPressOut` callbacks,
+// and optionally releases unused pools on unmount via ref-counting (`unloadOnUnmount: true`).
+export function useButtonSounds<TEvent = GestureResponderEvent>(
+  sound: SoundInput,
+  options: UseButtonSoundsOptions<TEvent> = {},
+): ButtonSoundPressableProps<TEvent> {
+  const { enabled = true, preload = true, unloadOnUnmount = false } = options;
+
+  const latestRef = React.useRef({ sound, options });
+
+  React.useEffect(() => {
+    latestRef.current = { sound, options };
+  }, [sound, options]);
+
+  React.useEffect(() => {
+    if (!enabled || !preload) {
+      return;
+    }
+    load(sound);
+  }, [sound, enabled, preload]);
+
+  React.useEffect(() => {
+    if (!unloadOnUnmount) {
+      return;
+    }
+    const retainedKey = retainSound(sound);
+    return () => {
+      releaseSoundRetainer(retainedKey);
+    };
+  }, [sound, unloadOnUnmount]);
+
+  const onPressIn = React.useCallback((event: TEvent) => {
+    const { sound: currentSound, options: currentOptions } = latestRef.current;
+    if (currentOptions.enabled !== false) {
+      trigger('press', currentSound, {
+        volume: currentOptions.volume,
+        pitchVariation: currentOptions.pitchVariation,
+        enabled: currentOptions.enabled,
+      });
+    }
+    currentOptions.onPressIn?.(event);
+  }, []);
+
+  const onPressOut = React.useCallback((event: TEvent) => {
+    const { sound: currentSound, options: currentOptions } = latestRef.current;
+    if (currentOptions.enabled !== false) {
+      trigger('release', currentSound, {
+        volume: currentOptions.volume,
+        pitchVariation: currentOptions.pitchVariation,
+        enabled: currentOptions.enabled,
+      });
+    }
+    currentOptions.onPressOut?.(event);
+  }, []);
+
+  return React.useMemo(
+    () => ({ onPressIn, onPressOut }),
+    [onPressIn, onPressOut],
+  );
+}
+
+// Lower-level imperative React Native hook returning stable `{ press, release }` callbacks.
+// Each call can optionally pass per-trigger overrides such as `press({ volume: 0.2 })`.
 export function useImperativeButtonSounds(
-  name: SoundName,
-  options: TriggerOptions = {},
+  sound: SoundInput,
+  options: ImperativeButtonSoundsOptions = {},
 ): UseImperativeButtonSoundsResult {
-  const latestRef = React.useRef({ name, options });
+  const {
+    preload = true,
+    unloadOnUnmount = false,
+    ...triggerDefaults
+  } = options;
+  const enabled = triggerDefaults.enabled ?? true;
+
+  const latestRef = React.useRef({ sound, triggerDefaults });
 
   React.useEffect(() => {
-    latestRef.current = { name, options };
-  }, [name, options]);
+    latestRef.current = { sound, triggerDefaults };
+  }, [sound, triggerDefaults]);
 
   React.useEffect(() => {
-    load(name);
-  }, [name]);
+    if (!enabled || !preload) {
+      return;
+    }
+    load(sound);
+  }, [sound, enabled, preload]);
+
+  React.useEffect(() => {
+    if (!unloadOnUnmount) {
+      return;
+    }
+    const retainedKey = retainSound(sound);
+    return () => {
+      releaseSoundRetainer(retainedKey);
+    };
+  }, [sound, unloadOnUnmount]);
 
   const pressSound = React.useCallback<ButtonSoundTrigger>((override) => {
-    const { name: currentName, options: currentOptions } = latestRef.current;
-    press(currentName, resolveTriggerOptions(currentOptions, override));
+    const { sound: currentSound, triggerDefaults: defaults } =
+      latestRef.current;
+    trigger('press', currentSound, resolveTriggerOptions(defaults, override));
   }, []);
 
   const releaseSound = React.useCallback<ButtonSoundTrigger>((override) => {
-    const { name: currentName, options: currentOptions } = latestRef.current;
-    release(currentName, resolveTriggerOptions(currentOptions, override));
+    const { sound: currentSound, triggerDefaults: defaults } =
+      latestRef.current;
+    trigger('release', currentSound, resolveTriggerOptions(defaults, override));
   }, []);
 
-  return { press: pressSound, release: releaseSound };
+  return React.useMemo(
+    () => ({ press: pressSound, release: releaseSound }),
+    [pressSound, releaseSound],
+  );
 }

@@ -7,7 +7,6 @@ import tseslint from 'typescript-eslint';
 export default defineConfig(
   globalIgnores([
     '**/dist/',
-    '**/storybook-static/',
     '**/node_modules/',
     'package/audio/',
     'package/assets/',
@@ -49,7 +48,12 @@ export default defineConfig(
     files: ['**/*.{ts,tsx}'],
     extends: [reactHooks.configs.flat.recommended],
     languageOptions: {
-      globals: { ...globals.browser },
+      globals: {
+        ...globals.es2022,
+        console: 'readonly',
+        setTimeout: 'readonly',
+        clearTimeout: 'readonly',
+      },
     },
   },
   {
@@ -60,6 +64,9 @@ export default defineConfig(
   },
   {
     files: ['**/test/**'],
+    languageOptions: {
+      globals: { ...globals.node },
+    },
     rules: {
       // Mocks and stubs are often intentionally empty.
       '@typescript-eslint/no-empty-function': 'off',

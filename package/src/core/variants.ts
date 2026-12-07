@@ -17,7 +17,7 @@ export function getVariantIds(
     .sort((a, b) => trailingNumber(a) - trailingNumber(b));
 }
 
-// Choose which sample to play. Random by default; pass sampleIndex to pick a specific one (0-based, wraps around). Returns undefined if the sound has no samples for the variant.
+// Choose which sample id to play. Random by default; pass sampleIndex to pick a specific one (0-based, wraps around). Returns undefined if the sound has no samples for the variant.
 export function pickSampleId(
   spriteMap: SpriteMap,
   variant: SoundVariant,
@@ -33,4 +33,32 @@ export function pickSampleId(
   }
 
   return sampleOne(ids);
+}
+
+// Pick an index into a clip array. When sampleIndex is provided it wraps around deterministically;
+// otherwise chooses uniformly at random while avoiding `excludeIndex` when multiple options exist.
+export function resolveSampleIndex(
+  length: number,
+  sampleIndex?: number,
+  excludeIndex?: number,
+): number {
+  if (length <= 0) return -1;
+
+  if (typeof sampleIndex === 'number' && Number.isFinite(sampleIndex)) {
+    const intIndex = Math.trunc(sampleIndex);
+    return ((intIndex % length) + length) % length;
+  }
+
+  if (length === 1) return 0;
+
+  if (
+    typeof excludeIndex === 'number' &&
+    excludeIndex >= 0 &&
+    excludeIndex < length
+  ) {
+    const offset = Math.floor(Math.random() * (length - 1));
+    return offset >= excludeIndex ? offset + 1 : offset;
+  }
+
+  return Math.floor(Math.random() * length);
 }

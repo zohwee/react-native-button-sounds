@@ -1,34 +1,49 @@
+import type { AudioMode, AudioSource } from 'expo-audio';
+import type { SoundName } from './sprite-data';
+
 // The two moments a button can make a sound.
 export type SoundVariant = 'press' | 'release';
 
-// Settings for the bitcrusher used when `lofi` is true.
-export interface LofiOptions {
-  // Bit depth, from 1 (garbled and unidentifiable) to 16 (almost clean). Defaults to 4.
-  bits?: number;
-  // Fraction of the original sample rate to keep, from 0 to 1. Defaults to 0.25 (hold every fourth sample). 1 is no downsampling.
-  downsample?: number;
+// Randomize pitch on each trigger.
+// A number `n` picks a random playbackRate in [1 - n, 1 + n] (e.g. 0.2 → [0.8, 1.2]).
+// A tuple `[min, max]` picks a random playbackRate in that range.
+export type PitchVariation = number | [number, number];
+
+// A bundled or custom sound pack containing pre-sliced press and release clips.
+export interface SoundPack<TName extends string = string> {
+  name: TName;
+  press: ReadonlyArray<AudioSource>;
+  release: ReadonlyArray<AudioSource>;
 }
+
+// Sounds can be passed directly as an imported SoundPack (recommended for Metro tree-shaking)
+// or referenced by SoundName after registration or setPath().
+export type SoundInput = SoundName | SoundPack;
 
 // Options for a single press() / release() trigger.
 export interface TriggerOptions {
-  // Play one specific sample instead of a random one. Indexes into the sound’s samples for this variant (0-based); out-of-range values wrap around.
+  // Play one specific sample instead of a random one (0-based, wraps around).
   sampleIndex?: number;
-  // Volume, from 0 (silent) to 1 (full). Defaults to 1.
+  // Volume, from 0 (silent) to 1 (full). Defaults to 0.5.
   volume?: number;
-  // Play the sample faster/slower. 1 is normal speed.
+  // Play the sample faster/slower without pitch correction (clamped to [0.1, 2.0] on mobile). 1 is normal speed.
   playbackRate?: number;
-  // When true, run the sample through a bitcrusher for a retro, NES-like crunch. Defaults to false.
-  lofi?: boolean;
-  // Bitcrusher settings, used when `lofi` is true.
-  lofiOptions?: LofiOptions;
+  // Randomize pitch on each trigger when playbackRate is not explicitly provided.
+  pitchVariation?: PitchVariation;
+  // When false, the trigger is a no-op. Defaults to true.
+  enabled?: boolean;
 }
 
-// Instead of calling `.press()` and `.release()`, we can also use the declarative "wireUp" method. It shares some of the options but also allows us to randomize the pitch on every click.
-export interface WireUpOptions {
+// Options shared by the React Native hooks.
+export interface ButtonSoundsOptions {
   volume?: number;
-  lofi?: boolean;
-  lofiOptions?: LofiOptions;
-  // Randomize pitch on each press/release so repeats feel distinct.
-  // A number `n` picks a random playbackRate in [1 - n, 1 + n] (e.g. 0.3 → between 0.7 and 1.3). A tuple [min, max] picks a random playbackRate in that range.
-  pitchVariation?: number | [number, number];
+  pitchVariation?: PitchVariation;
+  // When false, sounds are skipped (and preloading is skipped unless enabled becomes true). Defaults to true.
+  enabled?: boolean;
+  // Whether to preload the sound's clip players on mount. Defaults to true.
+  preload?: boolean;
+  // Whether to release the loaded clip players when no mounted hooks retain the sound. Defaults to false.
+  unloadOnUnmount?: boolean;
 }
+
+export type AudioModeOptions = Partial<AudioMode>;

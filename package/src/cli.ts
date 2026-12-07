@@ -1,21 +1,25 @@
 #!/usr/bin/env node
-// `button-sounds copy <dir>` — copies the packaged .mp3 sound files out of node_modules into a directory you choose (e.g. your app's static folder), so you can self-host them instead of loading from the default CDN.
+// `react-native-button-sounds copy <dir> [sound-names...]` — copies the
+// packaged `.m4a` sound clip directories out of node_modules into a directory
+// you choose (e.g. an app assets folder for custom hosting or inspection).
 //
-//   npx button-sounds copy ./public/sounds
-//
-// Then point the library at them: ButtonSounds.setPath('/sounds').
+//   npx react-native-button-sounds copy ./assets/sounds
+//   npx react-native-button-sounds copy ./assets/sounds uhk-soft ps5-clicky
 
-import { copyFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SPRITE_DATA } from './core/sprite-data';
 
 function fail(message: string): never {
   console.error(message);
-  console.error('\nUsage: button-sounds copy <directory>');
+  console.error(
+    '\nUsage: react-native-button-sounds copy <directory> [sound-names...]',
+  );
   process.exit(1);
 }
 
-const [command, target] = process.argv.slice(2);
+const [command, target, ...requestedNames] = process.argv.slice(2);
 
 if (command !== 'copy') {
   fail(command ? `Unknown command: ${command}` : 'No command given.');
@@ -24,17 +28,45 @@ if (!target) {
   fail('Missing target directory.');
 }
 
-// This file is published as dist/cli.mjs; the sound files sit in ../assets.
+const unknownNames: Array<string> = requestedNames.filter(
+  (name) => !Object.hasOwn(SPRITE_DATA, name),
+);
+if (unknownNames.length > 0) {
+  fail(`Unknown sound name(s): ${unknownNames.join(', ')}`);
+}
+
+const selectedNames: Array<string> =
+  requestedNames.length > 0
+    ? Array.from(new Set(requestedNames))
+    : Object.keys(SPRITE_DATA);
+
+// This file is published as dist/cli.mjs; the sound folders sit in ../assets.
 const assetsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets');
 const destDir = resolve(process.cwd(), target);
 
-const mp3s = readdirSync(assetsDir).filter((file) =>
-  file.toLowerCase().endsWith('.mp3'),
-);
+let totalClips = 0;
 
-mkdirSync(destDir, { recursive: true });
-for (const file of mp3s) {
-  copyFileSync(join(assetsDir, file), join(destDir, file));
+for (const name of selectedNames) {
+  const soundAssetsDir = join(assetsDir, name);
+  if (!existsSync(soundAssetsDir)) {
+    fail(`Missing packaged assets for "${name}" at ${soundAssetsDir}.`);
+  }
+
+  const clips = readdirSync(soundAssetsDir)
+    .filter((file) => file.toLowerCase().endsWith('.m4a'))
+    .sort();
+  if (clips.length === 0) {
+    fail(`No .m4a clips found for "${name}" in ${soundAssetsDir}.`);
+  }
+
+  const soundDestDir = join(destDir, name);
+  mkdirSync(soundDestDir, { recursive: true });
+  for (const clip of clips) {
+    copyFileSync(join(soundAssetsDir, clip), join(soundDestDir, clip));
+  }
+  totalClips += clips.length;
 }
 
-console.info(`Copied ${mp3s.length} sound file(s) → ${destDir}`);
+console.info(
+  `Copied ${selectedNames.length} sound pack(s) (${totalClips} clip(s)) → ${destDir}`,
+);
