@@ -1,62 +1,92 @@
-# Button Sounds
+# React Native Button Sounds
 
-A collection of 50+ professionally-recorded multi-sampled clicks and toggles. Available as standalone audio files or through a convenient feature-packed NPM library. 🎵
+A React Native and Expo (`expo-audio`) adaptation of [Josh Comeau’s](https://www.joshwcomeau.com/) MIT-licensed [`button-sounds`](https://github.com/joshwcomeau/button-sounds) collection — **55** professionally recorded, multi-sampled tactile clicks and toggles, packaged as **652** pre-sliced `.m4a` audio clips (**~3.74 MB** total). 🎵
 
-- [Sound Playground](https://buttons.joshwcomeau.com)
-- [NPM package](https://npmx.dev/package/button-sounds)
+- [Sound Playground (listen to all sounds)](https://buttons.joshwcomeau.com)
+- [Upstream web library (`joshwcomeau/button-sounds`)](https://github.com/joshwcomeau/button-sounds)
 
-## Why does this project exist?
+## Why multi-sampled button sounds?
 
-I’ve been adding little UI sound effects to my projects for years, and I think they add a lot to the user experience.
+Most UI sound effects out there are “one-shots”: a single recording played identically every time a button is pressed, which quickly feels robotic and artificial.
 
-The problem is that most sound effects out there are “one-shots”; someone uploads a single recording of a button press. If we play the exact same sound effect every time someone clicks the button, it will feel very robotic and artificial.
+Instead, every sound in this collection includes **4 to 8 pairs** of distinct press (`down`) and release (`up`) samples. Whenever a press or release triggers, a different sample is selected at random (avoiding immediate repeats), giving buttons a subtle, natural, physical variation.
 
-I happen to have a background in audio engineering, and so for years I’ve been recording my own sound effects. Rather than record a single instance, though, I record _dozens_ of samples and keep a handful of winners. Whenever the sound is triggered, one of the samples is randomly selected. This means that if the sound is triggered multiple times in a row, it'll always sound a little bit different.
+Each sound was recorded by Josh Comeau in an acoustically treated room using a Zoom H4 recorder, with room noise reduced in Adobe Audition. For React Native and Expo, those stereo masters are pre-sliced into compact 128kbps AAC `.m4a` clips (`package/assets/<name>/<sampleId>.m4a`) so Metro only bundles the exact sounds you import and `expo-audio` plays them with zero seek latency.
 
-Over the past few weeks, this has been a little passion project of mine; I scoured my place looking for anything clickable and recorded its sound. Each sound was recorded in the same acoustically-treated room using a Zoom H4 recorder, and room noise was further reduced in Adobe Audition. Sounds are available as 48kHz `.wav` files or as 192kbps MP3 files. All sounds are stereo.
+## Installation
 
-You can browse the sounds and hear the effect of using multiple samples [on the project website](https://buttons.joshwcomeau.com).
-
-## Using the audio files directly
-
-If you’re not a JavaScript developer or wish to use the sounds in a non-JS context, you can learn more about how to use the raw audio here:
-
-- [Using the raw audio files](https://github.com/joshwcomeau/button-sounds/blob/main/docs/raw-audio-files.md)
-
-## Installation instructions
-
-If you have a JavaScript application, the easiest way to use these sounds is through the [NPM package](https://npmx.dev/package/button-sounds). You can install it using your favourite package manager. For example:
+`react-native-button-sounds` relies on [`expo-audio`](https://docs.expo.dev/versions/latest/sdk/audio/) (`>=0.4.0`), `react` (`>=18`), and `react-native` (`>=0.72`) as peer dependencies.
 
 ```bash
-npm install button-sounds
+npx expo install expo-audio
+npm install react-native-button-sounds
 ```
 
-The same package is used for both the vanilla JavaScript version and the React bindings. The React bindings should only get bundled into your application code if you import them somewhere; modern bundlers will strip away any modules that aren’t used.
+<details>
+<summary>Using a local checkout / monorepo in an Expo app</summary>
 
-## Usage instructions
+If you cloned this repository locally alongside an Expo app, build the package first (`pnpm build` from the repo root) and reference `package/` in your app’s `package.json`:
 
-To keep things simple, I’ve created two separate sets of docs depending on which version you use:
+```json
+{
+  "dependencies": {
+    "react-native-button-sounds": "file:../react-native-button-sounds/package"
+  }
+}
+```
 
-- [Vanilla JS documentation](https://github.com/joshwcomeau/button-sounds/blob/main/docs/vanilla-js.md)
-- [React documentation](https://github.com/joshwcomeau/button-sounds/blob/main/docs/react.md)
+Then reinstall dependencies in your Expo app (and run `npx expo start --clear` if Metro caches stale module mappings).
 
-I also have a separate doc that goes over [self-hosting the audio files](https://github.com/joshwcomeau/button-sounds/blob/main/docs/self-hosting-audio-files.md) in case you don’t want to depend on a CDN for the MP3 files.
+</details>
 
-## Respecting user preferences
+## Quick Start
 
-Sound remains relatively rare on the web, outside of video playback, and not all users are receptive to sound effects. As far as I know, there is no explicit preference for this, like there is for motion with `prefers-reduced-motion`.
+Import individual sounds from `react-native-button-sounds/sounds/<name>` so Metro only bundles that sound’s `.m4a` clips (typically **~70–90 KB**; `uhk-soft` is ~70 KB) instead of all 55 sounds (~3.74 MB).
 
-Here’s how I suggest going about this:
+```tsx
+import { Pressable, Text } from 'react-native';
+import { useButtonSounds } from 'react-native-button-sounds';
+import uhkSoft from 'react-native-button-sounds/sounds/uhk-soft';
 
-1. **Play sounds quietly.** I typically play UI sound effects between 25% and 50% of max volume. This reduces the likelihood that we’ll startle someone who has forgotten that their sound is enabled.
-2. **Allow users to opt out.** My [blog](https://www.joshwcomeau.com/) has a mute button in the top-right, next to the dark/light toggle. This allows users to silence my website without muting their entire device.
+export function TactileButton({ onPress }: { onPress: () => void }) {
+  const soundProps = useButtonSounds(uhkSoft);
 
-## Troubleshooting
+  return (
+    <Pressable onPress={onPress} {...soundProps}>
+      <Text>Press me</Text>
+    </Pressable>
+  );
+}
+```
 
-### The sounds aren’t playing consistently! Sometimes they don’t trigger.
+Want to call `press()` / `release()` manually or override options per tap? See `useImperativeButtonSounds` and the imperative API in the [React Native & Expo guide](./docs/react-native.md).
 
-Over the past few years, a war has been raging between internet marketers who want to expose you to auto-playing advertisements and browsers who want to shield you from them. Unfortunately, fans of tactile user interaction like us sometimes get caught in the crossfire.
+## Documentation
 
-It used to be that sounds could reliably be played as long as they were in direct response to a user action, like clicking something. These days, however, the whole thing is much more complex; browsers calculate a “media engagement index” that tracks how the user engages with our site and how much trust it should be given as a result. The specific heuristics vary between browsers and are always changing.
+- [React Native & Expo API Guide](./docs/react-native.md) — Hooks (`useButtonSounds`, `useImperativeButtonSounds`), imperative API, per-sound vs full-bundle imports, Android `AudioPlayer` LRU limits, and iOS audio mode configuration.
+- [Using the Raw Audio Files](./docs/raw-audio-files.md) — Details on the lossless `.wav` sprite masters, `SPRITE_DATA` timings, and the 652 pre-sliced `.m4a` clips (`pnpm slice-audio`).
+- [Self-Hosting the Audio Files](./docs/self-hosting-audio-files.md) — Copying `.m4a` clip folders with the CLI and streaming them from your own CDN via `setPath()` without bundling assets into your app binary.
 
-So, unfortunately, there’s no way to _guarantee_ that our sounds will trigger 100% of the time. But I don’t think that’s the end of the world. Button UI sounds are a nice-to-have, and it’s fine if they don’t always play.
+## Respecting user preferences & mobile audio etiquette
+
+UI sound effects should feel delightful without ever surprising users or disrupting other audio on their device:
+
+1. **Quiet default volume (`0.5`).** Playback defaults to `0.5` (50% volume) so taps remain subtle and never startle someone with high system volume. You can adjust this per hook or per trigger via `volume` (`0` to `1`).
+2. **Easy global and per-button opt-out.** Expose an in-app “Sound effects” toggle backed by `setEnabled(false)` (or disable individual buttons with `{ enabled: false }`) so users can silence UI clicks without muting their phone.
+3. **Respect the iOS silent switch & background music.** `configureAudioMode()` is opt-in and defaults to `{ playsInSilentMode: false, interruptionMode: 'mixWithOthers' }` — keeping the iOS hardware mute switch respected and allowing music or podcasts to continue playing uninterrupted.
+4. **Microphone & recording sessions.** If your app records audio or runs voice chat, call `setEnabled(false)` while a recording session is active (and `setEnabled(true)` once finished) so UI clicks don’t bleed into the mic. Never call `configureAudioMode()` while a recording session owns the audio category, as changing the audio session mode can interrupt active capture.
+
+## Differences from upstream web `button-sounds`
+
+This package adapts [`joshwcomeau/button-sounds`](https://github.com/joshwcomeau/button-sounds) specifically for React Native and Expo:
+
+- **React Native press props instead of DOM `wireUp`:** Uses `useButtonSounds`, `useImperativeButtonSounds`, and `press()` / `release()` wired to `<Pressable>` / `<TouchableOpacity>` `onPressIn` and `onPressOut` rather than DOM refs and `pointerdown`/`keydown` listeners.
+- **Per-sound subpath imports & pre-sliced `.m4a` clips instead of CDN MP3 sprites:** Sounds are sliced ahead of time into `.m4a` clips and imported via `react-native-button-sounds/sounds/<name>` so Metro tree-shakes unused sounds out of your app binary. (Remote hosting is still supported via `setPath()`.)
+- **No `lofi` Web Audio bitcrusher:** Playback runs through `expo-audio`’s native `AudioPlayer`, supporting `volume`, `playbackRate` (clamped to `[0.1, 2.0]` with `shouldCorrectPitch = false`), `pitchVariation`, and `sampleIndex`, without the Web Audio API `AudioWorklet` bitcrusher.
+- **Android native pool management:** Includes an LRU sound pool cache (`setMaxLoadedSounds`, defaulting to `4`) and hook ref-counting (`unloadOnUnmount: true`) to stay well within Android’s native player instance limits.
+
+## Attribution & License
+
+Original sound recordings, sprite timings, and API design by **Josh Comeau** ([`joshwcomeau/button-sounds`](https://github.com/joshwcomeau/button-sounds)).
+
+Released under the [MIT License](./LICENSE).

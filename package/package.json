@@ -1,15 +1,23 @@
 {
-  "name": "button-sounds",
-  "version": "1.0.2",
-  "description": "Add press/release sound effects to your buttons and interactive elements.",
+  "name": "react-native-button-sounds",
+  "version": "0.1.0",
+  "description": "Add press/release sound effects to React Native and Expo buttons using expo-audio.",
   "type": "module",
   "license": "MIT",
   "author": "Josh Comeau",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zohwee/react-native-button-sounds.git",
+    "directory": "package"
+  },
   "sideEffects": false,
   "engines": {
     "node": ">=18"
   },
   "keywords": [
+    "react-native",
+    "expo",
+    "expo-audio",
     "sound",
     "sfx",
     "audio",
@@ -22,13 +30,17 @@
     "assets"
   ],
   "bin": {
-    "button-sounds": "./dist/cli.mjs"
+    "react-native-button-sounds": "./dist/cli.mjs"
   },
   "main": "./dist/index.cjs",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.cts",
   "exports": {
     ".": {
+      "react-native": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      },
       "import": {
         "types": "./dist/index.d.mts",
         "default": "./dist/index.mjs"
@@ -39,6 +51,10 @@
       }
     },
     "./react": {
+      "react-native": {
+        "types": "./dist/react.d.cts",
+        "default": "./dist/react.cjs"
+      },
       "import": {
         "types": "./dist/react.d.mts",
         "default": "./dist/react.mjs"
@@ -48,11 +64,39 @@
         "default": "./dist/react.cjs"
       }
     },
+    "./sounds": {
+      "react-native": {
+        "types": "./dist/sounds/index.d.cts",
+        "default": "./dist/sounds/index.cjs"
+      },
+      "import": {
+        "types": "./dist/sounds/index.d.mts",
+        "default": "./dist/sounds/index.mjs"
+      },
+      "require": {
+        "types": "./dist/sounds/index.d.cts",
+        "default": "./dist/sounds/index.cjs"
+      }
+    },
+    "./sounds/*": {
+      "react-native": {
+        "types": "./dist/sounds/*.d.cts",
+        "default": "./dist/sounds/*.cjs"
+      },
+      "import": {
+        "types": "./dist/sounds/*.d.mts",
+        "default": "./dist/sounds/*.mjs"
+      },
+      "require": {
+        "types": "./dist/sounds/*.d.cts",
+        "default": "./dist/sounds/*.cjs"
+      }
+    },
     "./assets/*": "./assets/*",
     "./package.json": "./package.json"
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "tsdown && node ../scripts/generate-sound-modules.mjs",
     "dev": "tsdown --watch",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -60,40 +104,27 @@
     "lint": "eslint .",
     "lint:pkg": "pnpm run build && publint && attw --pack --profile node16",
     "prepack": "pnpm run build && node ../scripts/package-docs.mjs copy",
-    "postpack": "node ../scripts/package-docs.mjs clean",
-    "storybook": "storybook dev -p 6006",
-    "build-storybook": "storybook build"
-  },
-  "dependencies": {
-    "howler": "^2.2.4"
+    "postpack": "node ../scripts/package-docs.mjs clean"
   },
   "peerDependencies": {
+    "expo-audio": ">=0.4.0",
     "react": ">=18",
-    "react-dom": ">=18"
-  },
-  "peerDependenciesMeta": {
-    "react": {
-      "optional": true
-    },
-    "react-dom": {
-      "optional": true
-    }
+    "react-native": ">=0.72"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
-    "@storybook/addon-docs": "^10.6.0",
-    "@storybook/react-vite": "^10.6.0",
-    "@types/howler": "^2.2.13",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^26.6.2",
     "@types/react": "^19.3.0",
-    "@types/react-dom": "^19.3.0",
+    "expo": "^58.1.1",
+    "expo-audio": "^58.0.12",
+    "happy-dom": "^21.0.4",
     "publint": "^0.3.24",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "storybook": "^10.6.0",
+    "react-native": "^0.88.1",
     "tsdown": "^0.23.0",
     "typescript": "^7.0.2",
-    "vite": "^8.3.0",
-    "vitest": "^5.0.1"
+    "vitest": "^5.1.2"
   }
 }
